@@ -273,7 +273,7 @@ function formsOf(rgba) {
     for (const order of ['count', 'luminance', 'greedy']) {
       const p = paletteForm(rgba, colours, order);
       forms.push({ colourType: 3, bpp: 1, samples: p.indices, plte: p.plte, trns: p.trns, order,
-        filters: order === 'count' ? [0, 'minsum', 'brute'] : [0, 'minsum', 'brute'] });
+        filters: [0, 'minsum'] });
     }
     if (!grey) return forms;
   }
@@ -288,19 +288,17 @@ function formsOf(rgba) {
   }
   const bpp = { 0: 1, 2: 3, 4: 2, 6: 4 }[ct];
   forms.push({ colourType: ct, bpp, samples: samplesOf(rgba, ct), plte: null, trns, order: 'channels',
-    filters: [0, 1, 2, 4, 'minsum', 'pairs', 'brute'] });
+    filters: [0, 1, 2, 4, 'minsum', 'pairs'] });
   return forms;
 }
 
 const SCREEN = { level: 6, memLevel: 8, strategy: constants.Z_DEFAULT_STRATEGY };
 // Finalists (measured on the practice set): low memLevel wins on Node's zlib
-// (L9m5/L9m6 beat m8/m9 everywhere); the filtered strategy wins on rich images.
+// (L9m5/L9m6 beat m8/m9 everywhere). Cut from 5 settings x top-2 to 2 x top-1:
+// the full-data finals were the second-biggest time sink after brute filters.
 const FINALS = [
-  { level: 6, memLevel: 8, strategy: constants.Z_DEFAULT_STRATEGY },
   { level: 9, memLevel: 6, strategy: constants.Z_DEFAULT_STRATEGY },
   { level: 9, memLevel: 5, strategy: constants.Z_DEFAULT_STRATEGY },
-  { level: 9, memLevel: 6, strategy: constants.Z_FILTERED },
-  { level: 9, memLevel: 9, strategy: constants.Z_FILTERED },
 ];
 
 function compressImage(rgba, width, height) {
@@ -316,7 +314,7 @@ function compressImage(rgba, width, height) {
   }
   cands.sort((a, b) => a.bytes - b.bytes);
   let best = null;
-  for (const c of cands.slice(0, 2)) {
+  for (const c of cands.slice(0, 1)) {
     for (const opts of FINALS) {
       const z = deflateSync(c.data, opts);
       const total = z.length + c.over;
@@ -324,12 +322,17 @@ function compressImage(rgba, width, height) {
     }
   }
   // Optimal-parse deflate on the best candidate's filtered data; keep whichever is smaller.
-  // Fixed chain depth 128 keeps the whole run inside the 60 s wall budget (deterministic: fixed work).
+  // Chain depth 32 / niceLen 64 (was 128 / 258): the single heaviest pass.
+  // Size-gated, not wall-clock-gated, so the run stays byte-for-byte
+  // reproducible (L1 regrade): deflateOpt only runs when the filtered data
+  // is at most 150 KiB; bigger images keep the zlib finals above.
   // deflateOpt returns a whole zlib stream, which is exactly what an IDAT chunk holds.
   const top = cands[0];
-  const od = deflateOpt(top.data, { iterations: 1, maxChain: 128, niceLen: 258, blockSize: 262144, adaptive: false });
-  const odTotal = od.length + top.over;
-  if (odTotal < best.total) best = { form: top.form, choice: top.choice, idat: od, total: odTotal };
+  if (top.data.length <= 150 * 1024) {
+    const od = deflateOpt(top.data, { iterations: 1, maxChain: 32, niceLen: 64, blockSize: 262144, adaptive: false });
+    const odTotal = od.length + top.over;
+    if (odTotal < best.total) best = { form: top.form, choice: top.choice, idat: od, total: odTotal };
+  }
   const png = pngOf(width, height, best.form.colourType, best.form.plte, best.form.trns, best.idat);
   return { png, ct: best.form.colourType, order: best.form.order, choice: best.choice, bytes: png.length };
 }
